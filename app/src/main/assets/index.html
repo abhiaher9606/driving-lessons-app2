@@ -194,6 +194,10 @@
   .chk-row:last-child{border-bottom:none}
   .chk{width:22px;height:22px;border-radius:6px;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;flex-shrink:0}
   .chk.on{background:var(--road-yellow);border-color:var(--road-yellow)}
+  .rt-wrap{overflow-x:auto;margin-top:8px}
+  .rt-wrap .report-table th,.rt-wrap .report-table td{white-space:nowrap}
+  .rt-sub{font-size:10.5px;color:var(--muted);font-weight:500}
+  .rt-total td{font-weight:800;background:var(--paper)}
 </style>
 </head>
 <body>
@@ -462,7 +466,7 @@ window.__onAppLocked = function () {
   state.financeUnlocked = false;
   authCb = null;
   const n = state.view.name;
-  if (n === "finance" || n === "reports" || n === "addExpense" || n === "addPayment") goto({ name: "list" });
+  if (n === "finance" || n === "reports" || n === "custReport" || n === "addExpense" || n === "addPayment") goto({ name: "list" });
   else render();
 };
 function normalizePhone(raw) {
@@ -495,7 +499,7 @@ function backTarget() {
     case "addLesson":
     case "addPayment": return v.origin === "list" ? { name: "list" } : { name: "detail", studentId: sid, from: v.from };
     case "finance": return { name: "list" };
-    case "reports": return { name: "finance" };
+    case "reports": case "custReport": return { name: "finance" };
     case "addExpense": return { name: "reports" };
     default: return null;
   }
@@ -663,7 +667,7 @@ function financeHtml() {
       '<div class="stat"><div class="stat-label">TOTAL COURSE FEES</div><div class="stat-value">' + money(totalFees) + '</div></div>' +
       '<div class="stat"><div class="stat-label">RECEIVED THIS MONTH</div><div class="stat-value green">' + money(thisMonth) + '</div></div>' +
     '</div>' +
-    '<div class="quick-row" style="padding:12px 0 0"><button class="quick-btn" id="btn-reports">📊 Monthly reports</button><button class="quick-btn" id="btn-lock-fin">🔒 Hide</button></div>' +
+    '<div class="quick-row" style="padding:12px 0 0"><button class="quick-btn" id="btn-reports">📊 Monthly reports</button><button class="quick-btn" id="btn-cust-report">📅 Customer report</button><button class="quick-btn" id="btn-lock-fin">🔒 Hide</button></div>' +
     '<div class="section-label display">Student balances</div>' + table +
     '<div class="spacer"></div>';
 }
@@ -690,6 +694,39 @@ function monthPayments(key) {
 function monthExpenses(key) { return state.expenses.filter(e=>(e.date||"").slice(0,7)===key).sort((a,b)=>String(b.date).localeCompare(String(a.date))); }
 function monthlyReceived(key) { return monthPayments(key).reduce((n,p)=>n+(Number(p.amount)||0),0); }
 function monthlyExpenses(key) { return monthExpenses(key).reduce((n,e)=>n+(Number(e.amount)||0),0); }
+
+/* ---------- month-wise customer report (v1.7) ---------- */
+function endedMonth(s) {
+  if (!isCompleted(s)) return null;
+  const L = (state.lessonsByStudent[s.id] || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  let d = null;
+  if (isTW(s)) { const f = L.find((l) => l.type === "tw" && l.result === "next" && (Number(l.lessonNumber) || 0) >= twTotal(s)); d = f && f.date; }
+  else { let m = 0; const need = (Number(s.totalHoursPlanned) || 0) * 60; for (const l of L) { m += Number(l.durationMinutes) || 0; if (need > 0 && m >= need) { d = l.date; break; } } }
+  if (!d && L.length) d = L[L.length - 1].date;
+  return (d || s.startDate || "").slice(0, 7) || null;
+}
+function custReportData(cat) {
+  const rows = {}, get = (k) => rows[k] || (rows[k] = { k: k, sc: 0, s2: 0, ended: 0, fees: 0, rec: 0, bal: 0 });
+  state.students.filter((s) => cat === "all" || (cat === "tw") === isTW(s)).forEach((s) => {
+    const sm = (s.startDate || "").slice(0, 7);
+    if (sm) { const r = get(sm); if (isTW(s)) r.s2++; else r.sc++; r.fees += totalCourseFee(s); r.bal += balanceFor(s); }
+    const em = endedMonth(s); if (em) get(em).ended++;
+    (state.paymentsByStudent[s.id] || []).forEach((p) => { const pm = (p.date || "").slice(0, 7); if (pm) get(pm).rec += Number(p.amount) || 0; });
+  });
+  return Object.keys(rows).map((k) => rows[k]).sort((a, b) => b.k.localeCompare(a.k));
+}
+function custReportHtml() {
+  const cat = state.custCat || "all", rows = custReportData(cat);
+  const T = rows.reduce((t, r) => ({ sc: t.sc + r.sc, s2: t.s2 + r.s2, ended: t.ended + r.ended, fees: t.fees + r.fees, rec: t.rec + r.rec, bal: t.bal + r.bal }), { sc: 0, s2: 0, ended: 0, fees: 0, rec: 0, bal: 0 });
+  const st = (r) => (r.sc + r.s2) + (cat === "all" && (r.sc + r.s2) ? '<div class="rt-sub">Car ' + r.sc + ' · 2W ' + r.s2 + '</div>' : '');
+  const pill = (id, label) => '<button type="button" class="select-pill' + (cat === id ? ' active' : '') + '" data-cust-cat="' + id + '">' + label + '</button>';
+  const tr = (r) => '<tr><td><b>' + monthLabel(r.k) + '</b></td><td>' + st(r) + '</td><td>' + r.ended + '</td><td>' + money(r.fees) + '</td><td class="green">' + money(r.rec) + '</td><td class="' + (r.bal > 0 ? 'red' : 'green') + '"><b>' + (r.bal > 0 ? money(r.bal) : '—') + '</b></td></tr>';
+  return '<div class="report-wrap"><div class="pill-row">' + pill("all", "All") + pill("car", "Car") + pill("tw", "2 Wheeler") + '</div>' +
+    (rows.length ? '<div class="rt-wrap"><table class="report-table"><tr><th>Month</th><th>Started</th><th>Ended</th><th>Fees</th><th>Received</th><th>Balance</th></tr>' + rows.map(tr).join('') +
+      '<tr class="rt-total"><td>Total</td><td>' + (T.sc + T.s2) + '</td><td>' + T.ended + '</td><td>' + money(T.fees) + '</td><td class="green">' + money(T.rec) + '</td><td class="' + (T.bal > 0 ? 'red' : 'green') + '">' + money(T.bal) + '</td></tr></table></div>'
+      : '<div class="empty"><div class="empty-body">No students yet.</div></div>') +
+    '<div class="payment-meta" style="margin-top:10px;line-height:1.5"><b>Started</b>: students who joined that month. <b>Ended</b>: students who completed training that month. <b>Fees</b> and <b>Balance</b>: course fees and the amount still pending for students who started that month. <b>Received</b>: all payments collected that month.</div></div>';
+}
 
 function reportHtml() {
   const key=state.reportMonth||todayISO().slice(0,7), pays=monthPayments(key), exps=monthExpenses(key), received=monthlyReceived(key), spent=monthlyExpenses(key);
@@ -849,7 +886,7 @@ function progressBarHtml(done, total, completed) {
 
 const VIEW_TITLES = {
   list: "Student Training Log", addStudent: "New student", editStudent: "Edit student", addLesson: "Log lesson",
-  addPayment: "Add received payment", reports: "Monthly report", addExpense: "Add expense", finance: "Finance",
+  addPayment: "Add received payment", reports: "Monthly report", custReport: "Month-wise customer report", addExpense: "Add expense", finance: "Finance",
 };
 function topBarHtml() {
   const v = state.view;
@@ -1147,6 +1184,8 @@ function render() {
     const s = activeStudent();
     wrapClass = "form-wrap";
     bodyHtml = s ? paymentFormHtml(s) : "";
+  } else if (v.name === "custReport") {
+    bodyHtml = custReportHtml();
   } else if (v.name === "reports") {
     bodyHtml = reportHtml();
   } else if (v.name === "addExpense") {
@@ -1259,6 +1298,9 @@ function bindEvents() {
   if (exportBtn) exportBtn.onclick = exportData;
   const importBtn = root.querySelector("#btn-import");
   if (importBtn) importBtn.onclick = importData;
+  const ccBtn = root.querySelector("#btn-cust-report");
+  if (ccBtn) ccBtn.onclick = () => goto({ name: "custReport" });
+  root.querySelectorAll("[data-cust-cat]").forEach((el) => el.onclick = () => { state.custCat = el.getAttribute("data-cust-cat"); render(); });
   const reportsBtn = root.querySelector("#btn-reports");
   if (reportsBtn) reportsBtn.onclick = () => goto({name:"reports"});
   const reportMonth = root.querySelector("#report-month");
