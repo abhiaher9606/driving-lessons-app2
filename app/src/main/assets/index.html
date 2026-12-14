@@ -315,7 +315,7 @@ function showError(msg) { state.error = msg; render(); setTimeout(() => { state.
 
 /* ---------- 2 Wheeler module (v1.6) ---------- */
 // Editable syllabus: ["Lesson title", "item 1; item 2; ..."]
-const TW_SYLLABUS = [
+const TW_DEFAULT = [
   ["Know the vehicle", "Helmet and clothing check; controls named (throttle, brakes, indicators, horn); seat position OK, both feet flat; walks the scooter with engine off"],
   ["Balance", "Glides feet-up 3-5 seconds; uses the stand correctly (on/off); steers straight while gliding"],
   ["Start and stop", "Correct start order (key, brake, start); moves 10 feet on light throttle; stops smoothly with both brakes"],
@@ -327,6 +327,8 @@ const TW_SYLLABUS = [
   ["Traffic and junctions", "Obeys signals and stop lines; safe at junctions and when overtaking; parking and taking the vehicle off the road"],
   ["Final test", "15-minute ride on a mixed road with the trainer following behind; all earlier skills shown without prompting; notes on weak areas and next steps"],
 ];
+let TW_SYLLABUS = (function () { const x = storageGet("twSyllabus", null); return Array.isArray(x) && x.length === 10 ? x : TW_DEFAULT.map((l) => l.slice()); })();
+function getSkills() { const x = storageGet("skills", null); return Array.isArray(x) ? x : SKILL_OPTIONS; }
 function isTW(s) { return !!s && s.trainingType === "twoWheeler"; }
 function tabStudents() { return state.students.filter((s) => isTW(s) === (state.tab === "tw")); }
 function twTotal(s) { return Number(s.totalLessons) || 10; }
@@ -501,6 +503,10 @@ function backTarget() {
     case "finance": return { name: "list" };
     case "reports": case "custReport": return { name: "finance" };
     case "addExpense": return { name: "reports" };
+    case "mySkills": return { name: "list" };
+    case "schedule": return sid ? { name: "detail", studentId: sid } : { name: "list" };
+    case "addSession": return { name: "schedule", studentId: sid };
+    case "dateSummary": return { name: "detail", studentId: sid };
     default: return null;
   }
 }
@@ -546,6 +552,8 @@ function deleteStudent(id) {
   state.students = state.students.filter((s) => s.id !== id);
   delete state.lessonsByStudent[id];
   delete state.paymentsByStudent[id];
+  state.schedule.filter((e) => e.studentId === id).forEach((e) => { if (nativeHas("cancelReminder")) window.Android.cancelReminder(rid(e)); });
+  state.schedule = state.schedule.filter((e) => e.studentId !== id); storageSet("schedule", state.schedule);
   try { localStorage.removeItem("lessons:" + id); localStorage.removeItem("payments:" + id); } catch (e) {}
   storageSet("students", state.students);
   goto({ name: "list" });
@@ -695,6 +703,130 @@ function monthExpenses(key) { return state.expenses.filter(e=>(e.date||"").slice
 function monthlyReceived(key) { return monthPayments(key).reduce((n,p)=>n+(Number(p.amount)||0),0); }
 function monthlyExpenses(key) { return monthExpenses(key).reduce((n,e)=>n+(Number(e.amount)||0),0); }
 
+/* ---------- v1.8: my skills, schedule + reminders, date-wise summary ---------- */
+state.schedule = storageGet("schedule", []);
+function localISO(d) { d = d || new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function addDays(iso, n) { const x = new Date(iso + "T00:00:00"); x.setDate(x.getDate() + n); return localISO(x); }
+function time12(t) { const p = (t || "00:00").split(":").map(Number); return ((p[0] % 12) || 12) + ":" + String(p[1] || 0).padStart(2, "0") + " " + (p[0] < 12 ? "AM" : "PM"); }
+function rid(e) { let h = 0; for (let i = 0; i < e.id.length; i++) h = (h * 31 + e.id.charCodeAt(i)) | 0; return Math.abs(h) % 2000000000 + 1; }
+function reminderText(s, e) {
+  return "Hi " + s.name + ", reminder: your " + (isTW(s) ? "2 Wheeler" : "driving") + " session is " + (e.date === localISO() ? "today" : "on " + formatDate(e.date)) +
+    " at " + time12(e.time) + ". Please be ready 5 minutes early.\n\n— Student Training Log";
+}
+function scheduleAll() {
+  if (!nativeHas("scheduleReminder")) return;
+  const now = Date.now();
+  state.schedule.forEach((e) => {
+    const s = state.students.find((x) => x.id === e.studentId); if (!s) return;
+    const t = new Date(e.date + "T" + e.time + ":00").getTime() - 30 * 60000;
+    if (t > now) window.Android.scheduleReminder(rid(e), t, "Session in 30 min: " + s.name, time12(e.time) + " · " + (e.date === localISO() ? "today" : formatDate(e.date)) + " — tap WhatsApp student to remind", digitsOnly(s.phone || ""), reminderText(s, e));
+    else if (nativeHas("cancelReminder")) window.Android.cancelReminder(rid(e));
+  });
+}
+function saveSchedule() { storageSet("schedule", state.schedule); scheduleAll(); }
+function mySkillsHtml() {
+  const sk = getSkills();
+  return '<div class="report-wrap"><div class="section-label display">Car skills I teach</div>' +
+    sk.map((x, i) => '<div class="card-row" style="margin:6px 0"><input class="input" data-sk-i="' + i + '" value="' + escapeHtml(x) + '" /><button class="quick-btn edit danger" data-sk-del="' + i + '" style="flex:none">✕</button></div>').join("") +
+    '<div class="card-row" style="margin:6px 0"><input class="input" id="sk-new" placeholder="New skill, e.g. Hill start" /><button class="quick-btn" id="sk-add" style="flex:none">＋ Add</button></div>' +
+    '<button class="quick-btn edit" id="sk-reset" style="margin-top:6px">Reset car skills to default</button>' +
+    '<div class="section-label display">2 Wheeler lessons (10)</div>' +
+    TW_SYLLABUS.map((l, i) => '<div class="field"><span class="field-label">Lesson ' + (i + 1) + '</span><input class="input" data-tw-t="' + i + '" value="' + escapeHtml(l[0]) + '" /><textarea class="textarea" rows="4" data-tw-i="' + i + '" style="margin-top:6px">' + escapeHtml(l[1].split(";").map((x) => x.trim()).join("\n")) + '</textarea></div>').join("") +
+    '<div class="payment-meta" style="line-height:1.5">One checklist item per line. Changes save automatically. Lessons already logged are not changed.</div>' +
+    '<button class="quick-btn edit" id="tw-reset" style="margin-top:8px">Reset 2 Wheeler lessons to default</button><div class="spacer"></div></div>';
+}
+function scheduleHtml() {
+  const sid = state.view.studentId, today = localISO();
+  const L = state.schedule.filter((e) => (!sid || e.studentId === sid) && e.date >= today).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const rows = L.map((e) => {
+    const s = state.students.find((x) => x.id === e.studentId); if (!s) return "";
+    return '<div class="expense-card" style="display:block"><div style="display:flex;justify-content:space-between;align-items:center"><b>' + escapeHtml(s.name) + '</b><span class="payment-meta">' + (e.date === today ? 'Today' : formatDate(e.date)) + ' · ' + time12(e.time) + '</span></div>' +
+      '<div class="card-row" style="margin-top:8px"><input class="input" type="date" data-sc-date="' + e.id + '" value="' + e.date + '" /><input class="input" type="time" data-sc-time="' + e.id + '" value="' + e.time + '" /></div>' +
+      '<div class="card-row" style="margin-top:8px"><button class="quick-btn" data-sc-wa="' + e.id + '" style="color:var(--go-green)">' + ICONS.chat(14, "var(--go-green)") + ' WhatsApp reminder</button><button class="quick-btn" data-sc-log="' + e.id + '">＋ Log lesson</button><button class="quick-btn edit danger" data-sc-del="' + e.id + '" style="flex:none">' + ICONS.trash(15, "var(--stop-red)") + '</button></div></div>';
+  }).join("");
+  return '<div class="report-wrap"><button class="primary-btn" id="btn-add-session" style="width:100%;flex:none;margin-bottom:10px">＋ Add session</button>' +
+    (rows || '<div class="empty"><div class="empty-body">No upcoming sessions yet.</div></div>') +
+    '<div class="payment-meta" style="line-height:1.5;margin-top:8px">' + (nativeHas("scheduleReminder") ? '' : 'Ringtone reminders work in the Android app only. ') + '30 minutes before each session your phone rings with a message. Tap <b>WhatsApp student</b> in that notification to send the reminder.</div><div class="spacer"></div></div>';
+}
+function sessionFormHtml() {
+  const d = state.draft, act = state.students.filter((x) => !isCompleted(x));
+  if (d.studentId === undefined) d.studentId = state.view.studentId || (act[0] && act[0].id) || "";
+  if (d.date === undefined) d.date = localISO();
+  if (d.time === undefined) d.time = "17:00";
+  if (d.repeat === undefined) d.repeat = 1;
+  return fieldHtml("Student", '<select class="input" id="ss-student">' + act.map((x) => '<option value="' + x.id + '"' + (x.id === d.studentId ? ' selected' : '') + '>' + escapeHtml(x.name) + '</option>').join("") + '</select>') +
+    fieldHtml("Date", '<input class="input" id="ss-date" type="date" value="' + d.date + '" />') +
+    fieldHtml("Time", '<input class="input" id="ss-time" type="time" value="' + d.time + '" />') +
+    fieldHtml("Repeat every day for (days)", '<input class="input" id="ss-repeat" type="number" min="1" max="60" value="' + d.repeat + '" />') +
+    '<div class="form-actions"><button class="secondary-btn" id="ss-cancel">Cancel</button><button class="primary-btn" id="ss-save">Save schedule</button></div>';
+}
+function dateSummaryMsg(s, from, to) {
+  const L = (state.lessonsByStudent[s.id] || []).filter((l) => l.date >= from && l.date <= to).slice().sort((a, b) => a.date.localeCompare(b.date));
+  if (!L.length) return "";
+  let mins = 0; const out = ["Hi " + s.name + ", your training summary (" + formatDate(from) + " to " + formatDate(to) + "):", ""];
+  L.forEach((l) => {
+    mins += Number(l.durationMinutes) || 0;
+    const cl = l.checklist || [], done = cl.length ? cl.filter((c) => c.done).map((c) => c.t) : (l.skills || []), weak = cl.filter((c) => !c.done).map((c) => c.t);
+    out.push("📅 " + formatDate(l.date) + " · " + l.durationMinutes + " min" + (l.lessonNumber ? " · Lesson " + l.lessonNumber : ""));
+    out.push("   Taught: " + (done.length ? done.join(", ") : "—"));
+    if (weak.length) out.push("   To practise: " + weak.join(", "));
+    out.push("   Rating: " + ratingInfo(l.rating).label + (l.notes ? " · " + l.notes : ""));
+  });
+  out.push("", "Total: " + L.length + " lesson" + (L.length === 1 ? "" : "s") + ", " + (mins / 60).toFixed(1) + " hours", "", "— Student Training Log");
+  return out.join("\n");
+}
+function dateSummaryHtml() {
+  const s = activeStudent(); if (!s) return "";
+  const d = state.draft;
+  if (d.from === undefined) d.from = addDays(localISO(), -6);
+  if (d.to === undefined) d.to = localISO();
+  const m = dateSummaryMsg(s, d.from, d.to);
+  return '<div class="report-wrap">' + fieldHtml("From", '<input class="input" id="ds-from" type="date" value="' + d.from + '" />') + fieldHtml("To", '<input class="input" id="ds-to" type="date" value="' + d.to + '" />') +
+    '<div class="section-label display">Preview</div>' +
+    (m ? '<pre style="white-space:pre-wrap;font:inherit;font-size:13px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin:0 0 10px">' + escapeHtml(m) + '</pre><button class="summary-btn" id="ds-send">' + ICONS.chat(16, "var(--go-green)") + '<span style="margin-left:8px">Send on WhatsApp</span></button>' : '<div class="empty"><div class="empty-body">No lessons logged in these dates.</div></div>') + '<div class="spacer"></div></div>';
+}
+function bindV18(root) {
+  const q = (sel) => root.querySelector(sel), qa = (sel, fn) => root.querySelectorAll(sel).forEach(fn);
+  qa("[data-sk-i]", (el) => el.oninput = () => { const a = getSkills().slice(); a[Number(el.getAttribute("data-sk-i"))] = el.value; storageSet("skills", a); });
+  qa("[data-sk-del]", (el) => el.onclick = () => { storageSet("skills", getSkills().filter((_, i) => i !== Number(el.getAttribute("data-sk-del")))); render(); });
+  if (q("#sk-add")) q("#sk-add").onclick = () => { const v = q("#sk-new").value.trim(); if (v) { storageSet("skills", getSkills().concat([v])); render(); } };
+  if (q("#sk-reset")) q("#sk-reset").onclick = () => { storageSet("skills", null); render(); };
+  qa("[data-tw-t]", (el) => el.oninput = () => { TW_SYLLABUS[Number(el.getAttribute("data-tw-t"))][0] = el.value || "Lesson"; storageSet("twSyllabus", TW_SYLLABUS); });
+  qa("[data-tw-i]", (el) => el.oninput = () => { const it = el.value.split("\n").map((x) => x.replace(/;/g, ",").trim()).filter(Boolean).join("; ") || "Practised"; TW_SYLLABUS[Number(el.getAttribute("data-tw-i"))][1] = it; storageSet("twSyllabus", TW_SYLLABUS); });
+  if (q("#tw-reset")) q("#tw-reset").onclick = () => { TW_SYLLABUS = TW_DEFAULT.map((l) => l.slice()); storageSet("twSyllabus", null); render(); };
+  const ent = (el, a) => state.schedule.find((e) => e.id === el.getAttribute(a));
+  qa("[data-sc-date]", (el) => el.onchange = () => { const e = ent(el, "data-sc-date"); if (e && el.value) { e.date = el.value; saveSchedule(); render(); } });
+  qa("[data-sc-time]", (el) => el.onchange = () => { const e = ent(el, "data-sc-time"); if (e && el.value) { e.time = el.value; saveSchedule(); render(); } });
+  qa("[data-sc-wa]", (el) => el.onclick = () => { const e = ent(el, "data-sc-wa"), s = e && state.students.find((x) => x.id === e.studentId); if (s) openWhatsApp(s.phone, reminderText(s, e)); });
+  qa("[data-sc-log]", (el) => el.onclick = () => { const e = ent(el, "data-sc-log"); if (e) goto({ name: "addLesson", studentId: e.studentId, origin: "list" }); });
+  qa("[data-sc-del]", (el) => el.onclick = () => { const e = ent(el, "data-sc-del"); if (e) { if (nativeHas("cancelReminder")) window.Android.cancelReminder(rid(e)); state.schedule = state.schedule.filter((x) => x !== e); saveSchedule(); render(); } });
+  if (q("#btn-add-session")) q("#btn-add-session").onclick = () => goto({ name: "addSession", studentId: state.view.studentId });
+  if (q("#ss-save")) {
+    const d = state.draft;
+    q("#ss-student").onchange = (e) => { d.studentId = e.target.value; };
+    q("#ss-date").oninput = (e) => { d.date = e.target.value; };
+    q("#ss-time").oninput = (e) => { d.time = e.target.value; };
+    q("#ss-repeat").oninput = (e) => { d.repeat = Number(e.target.value) || 1; };
+    q("#ss-cancel").onclick = goBack;
+    q("#ss-save").onclick = () => {
+      if (!d.studentId || !d.date || !d.time) { showError("Choose student, date and time."); return; }
+      const n = Math.max(1, Math.min(60, Number(d.repeat) || 1));
+      for (let i = 0; i < n; i++) state.schedule.push({ id: uid(), studentId: d.studentId, date: addDays(d.date, i), time: d.time });
+      saveSchedule(); goto({ name: "schedule", studentId: state.view.studentId });
+    };
+  }
+  if (q("#ds-from")) {
+    const d = state.draft;
+    q("#ds-from").onchange = (e) => { d.from = e.target.value; render(); };
+    q("#ds-to").onchange = (e) => { d.to = e.target.value; render(); };
+    if (q("#ds-send")) q("#ds-send").onclick = () => { const s = activeStudent(); openWhatsApp(s.phone, dateSummaryMsg(s, d.from, d.to)); };
+  }
+  [["#btn-sched-all", { name: "schedule" }], ["#btn-myskills", { name: "mySkills" }]].forEach((p) => { if (q(p[0])) q(p[0]).onclick = () => goto(p[1]); });
+  const st = activeStudent();
+  if (q("#btn-sched") && st) q("#btn-sched").onclick = () => goto({ name: "schedule", studentId: st.id });
+  if (q("#btn-datesum") && st) q("#btn-datesum").onclick = () => goto({ name: "dateSummary", studentId: st.id });
+}
+
 /* ---------- month-wise customer report (v1.7) ---------- */
 function endedMonth(s) {
   if (!isCompleted(s)) return null;
@@ -752,12 +884,15 @@ function reportHtml() {
 async function exportData() {
     try {
         const data = {
-            version: 4,
+            version: 5,
             exportedAt: new Date().toISOString(),
             students: state.students,
             lessons: state.lessonsByStudent,
             payments: state.paymentsByStudent,
-            expenses: state.expenses
+            expenses: state.expenses,
+            schedule: state.schedule,
+            skills: getSkills(),
+            twSyllabus: TW_SYLLABUS
         };
 
         const json = JSON.stringify(data, null, 2);
@@ -859,6 +994,11 @@ async function exportData() {
       state.lessonsByStudent = data.lessons || {};
       state.paymentsByStudent = data.payments || {};
       state.expenses = Array.isArray(data.expenses) ? data.expenses : [];
+      state.schedule = Array.isArray(data.schedule) ? data.schedule : [];
+      storageSet("schedule", state.schedule);
+      if (Array.isArray(data.skills)) storageSet("skills", data.skills);
+      if (Array.isArray(data.twSyllabus) && data.twSyllabus.length === 10) { TW_SYLLABUS = data.twSyllabus; storageSet("twSyllabus", TW_SYLLABUS); }
+      scheduleAll();
 
       storageSet("students", state.students);
       storageSet("expenses", state.expenses);
@@ -886,7 +1026,7 @@ function progressBarHtml(done, total, completed) {
 
 const VIEW_TITLES = {
   list: "Student Training Log", addStudent: "New student", editStudent: "Edit student", addLesson: "Log lesson",
-  addPayment: "Add received payment", reports: "Monthly report", custReport: "Month-wise customer report", addExpense: "Add expense", finance: "Finance",
+  addPayment: "Add received payment", reports: "Monthly report", custReport: "Month-wise customer report", mySkills: "Skills & lessons", schedule: "Schedule", addSession: "Add session", dateSummary: "Date-wise summary", addExpense: "Add expense", finance: "Finance",
 };
 function topBarHtml() {
   const v = state.view;
@@ -1024,6 +1164,7 @@ function studentDetailHtml(s) {
       bigHtml(s, done, completed) +
       '<button class="summary-btn" id="btn-share-welcome" style="margin-top:14px; background: rgba(245,183,0,0.15); border-color: var(--road-yellow); color: var(--asphalt);">' + ICONS.chat(16, "var(--asphalt)") + '<span style="margin-left:8px">Send Welcome T&amp;C</span></button>' +
       '<button class="summary-btn" id="btn-share-summary">' + ICONS.chat(16, "var(--go-green)") + '<span style="margin-left:8px">Send progress summary on WhatsApp</span></button>' +
+      '<div class="card-row" style="margin-top:10px"><button class="quick-btn" id="btn-sched">📅 Schedule</button><button class="quick-btn" id="btn-datesum">🗓 Date-wise summary</button></div>' +
       '<div class="card-row" style="margin-top:10px">' +
         '<button class="quick-btn edit" id="btn-edit-student">' + ICONS.edit(15, "var(--ink)") + ' Edit</button>' +
         '<button class="quick-btn edit danger" id="btn-delete-student">' + ICONS.trash(15, "var(--stop-red)") + ' Delete</button>' +
@@ -1097,7 +1238,7 @@ function addLessonFormHtml(s) {
   if (d.notes === undefined) d.notes = "";
   if (d.rating === undefined) d.rating = "good";
 
-  const skillPills = SKILL_OPTIONS.map((sk) => {
+  const skillPills = getSkills().map((sk) => {
     const on = d.skills.indexOf(sk) !== -1;
     return '<button type="button" class="select-pill' + (on ? ' active' : '') + '" data-toggle-skill="' + escapeHtml(sk) + '">' +
       (on ? ICONS.check(12) : '') + sk + '</button>';
@@ -1167,6 +1308,7 @@ function render() {
   if (v.name === "list") {
     bodyHtml = dashboardHtml() +
       '<div class="quick-row" style="padding:12px 0 0"><button class="quick-btn" id="btn-export">⬇ Backup</button><button class="quick-btn" id="btn-import">⬆ Restore</button></div>' +
+      '<div class="quick-row" style="padding:8px 0 0"><button class="quick-btn" id="btn-sched-all">📅 Schedule</button><button class="quick-btn" id="btn-myskills">🛠 Skills &amp; lessons</button></div>' +
       studentListHtml();
   } else if (v.name === "finance") {
     bodyHtml = financeHtml();
@@ -1184,6 +1326,14 @@ function render() {
     const s = activeStudent();
     wrapClass = "form-wrap";
     bodyHtml = s ? paymentFormHtml(s) : "";
+  } else if (v.name === "mySkills") {
+    bodyHtml = mySkillsHtml();
+  } else if (v.name === "schedule") {
+    bodyHtml = scheduleHtml();
+  } else if (v.name === "addSession") {
+    wrapClass = "form-wrap"; bodyHtml = sessionFormHtml();
+  } else if (v.name === "dateSummary") {
+    bodyHtml = dateSummaryHtml();
   } else if (v.name === "custReport") {
     bodyHtml = custReportHtml();
   } else if (v.name === "reports") {
@@ -1420,6 +1570,7 @@ function bindEvents() {
   }
 
   bindTW(root);
+  bindV18(root);
   /* Add Expense */
   const eAmount = root.querySelector("#e-amount");
   if (eAmount) {
@@ -1444,6 +1595,7 @@ function refocus(sel) {
 }
 
 render();
+scheduleAll();
 
 // Service Worker handling for dynamic updates without requiring uninstall
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
