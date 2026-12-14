@@ -1,6 +1,10 @@
 package com.drivinglessons.drivelog;
 
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.pm.PackageManager;
 import android.app.KeyguardManager;
 import android.content.Intent;
 import android.database.Cursor;
@@ -289,6 +293,54 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     launchContactPicker();
+                }
+            });
+        }
+
+        /** Android.scheduleReminder(id, whenMs, title, text, phone, waText)  -> ringtone notification at whenMs */
+        @JavascriptInterface
+        public void scheduleReminder(final int id, final long whenMs, final String title,
+                                     final String text, final String phone, final String waText) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                                != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 77);
+                        }
+                        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                        Intent in = new Intent(MainActivity.this, ReminderReceiver.class);
+                        in.putExtra("id", id);
+                        in.putExtra("title", title);
+                        in.putExtra("text", text);
+                        in.putExtra("phone", phone);
+                        in.putExtra("wa", waText);
+                        PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, id, in,
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                        if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi);
+                        } else {
+                            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, pi);
+                        }
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+
+        /** Android.cancelReminder(id) */
+        @JavascriptInterface
+        public void cancelReminder(final int id) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                        PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, id,
+                                new Intent(MainActivity.this, ReminderReceiver.class),
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                        am.cancel(pi);
+                    } catch (Exception ignored) { }
                 }
             });
         }
